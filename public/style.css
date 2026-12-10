@@ -163,3 +163,21 @@ details.phrases summary { cursor: pointer; color: var(--accent); font-weight: 60
 .forms-tag { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; background: var(--warn-soft); color: var(--warn); }
 .forms-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .forms-line .forms { margin: 0; }
+
+/* learning status */
+.status { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; vertical-align: 2px; }
+.status.new { background: var(--accent-soft); color: var(--accent); }
+.status.learning { background: var(--warn-soft); color: var(--warn); }
+.status.mastered { background: var(--good-soft); color: var(--good); }
+.progress-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; justify-content: inherit; }
+.center-card .progress-chips { justify-content: center; }
+.chip { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; font-weight: 500; font-size: 14px; }
+.chip b { margin-left: 2px; }
+.chip.new b { color: var(--accent); }
+.chip.learning b { color: var(--warn); }
+.chip.mastered b { color: var(--good); }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); }
+
+/* keep the word buttons on screen on phones */
+.word-head { flex-wrap: wrap; }
+.word-actions { flex-wrap: wrap; }

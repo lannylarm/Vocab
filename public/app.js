@@ -532,11 +532,12 @@ async function showReviewStart() {
   $('#reviewStart').classList.remove('hidden');
   const s = await refreshStats();
   if (!s) return;
-  $('#reviewSummary').textContent = s.total
-    ? `${s.due} of ${s.total} saved meaning${s.total === 1 ? '' : 's'} due for review.`
+  $('#reviewSummary').innerHTML = s.total
+    ? `${s.due} of ${s.total} saved meaning${s.total === 1 ? '' : 's'} due for review.
+       <div class="progress-chips">${progressChips(s)}</div>`
     : 'No saved words yet. Look up a word and save a meaning first.';
   $('#startDue').disabled = !s.due;
-  $('#startAll').disabled = !s.total;
+  $('#startAll').disabled = !(s.total - s.mastered);
 }
 
 $('#startDue').addEventListener('click', () => startReview('due'));
@@ -568,7 +569,8 @@ function showReviewItem() {
   const r = state.review;
   const item = r.queue[r.idx];
   r.answered = false;
-  $('#reviewProgress').textContent = `${r.idx + 1} / ${r.queue.length}`;
+  $('#reviewProgress').innerHTML = `${r.idx + 1} / ${r.queue.length}${item.spotCheck
+    ? ' <span class="status mastered" title="A mastered word, checked again after 6 months">Spot check</span>' : ''}`;
   $('#reviewSentence').innerHTML = sentenceHtml(item.sentence);
   $('#reviewMeaning').innerHTML = `${item.pos ? `<span class="pos">${esc(item.pos)}</span> ` : ''}${esc(item.definition || '')}`;
   $('#reviewFeedback').className = 'feedback hidden';
@@ -605,8 +607,11 @@ $('#answerForm').addEventListener('submit', async (e) => {
       form: `Right word — the sentence needs “${res.answer}”.`,
       wrong: `Not quite. Answer: “${res.answer}”`,
     }[res.result];
-    const next = res.result === 'wrong' ? 'You will see this again soon.' :
-      res.nextInDays ? `Next review in ${res.nextInDays} day${res.nextInDays === 1 ? '' : 's'}.` : '';
+    const next = res.justMastered ? '🎉 Mastered! You still knew it after a long gap. Next spot check in 6 months.'
+      : res.lostMastered ? 'Missed in the spot check — this word is back in regular review.'
+      : res.mastered ? 'Still mastered. Next spot check in 6 months.'
+      : res.result === 'wrong' ? 'You will see this again soon.'
+      : res.nextInDays ? `Next review in ${res.nextInDays} day${res.nextInDays === 1 ? '' : 's'}.` : '';
     const fb = $('#reviewFeedback');
     fb.className = `feedback ${res.result}`;
     fb.innerHTML = `<div class="verdict">${esc(verdict)}</div>
@@ -812,28 +817,55 @@ async function loadWords(silent = false) {
 function dueText(d) {
   const ms = new Date(d) - Date.now();
   if (ms <= 0) return 'due now';
-  const days = Math.ceil(ms / 86400000);
+  const days = Math.max(1, Math.round(ms / 86400000));
   return days <= 1 ? 'due within a day' : `due in ${days} days`;
 }
 
+/** new = never reviewed; mastered = auto (after a 60-day gap) or "I know this"; learning = the rest. */
+function wordStatus(w) {
+  if (w.mastered_at) return 'mastered';
+  return w.last_reviewed_at ? 'learning' : 'new';
+}
+const STATUS_LABEL = { all: 'All', new: 'New', learning: 'Learning', mastered: 'Mastered' };
+
+function progressChips(s, active) {
+  return ['all', 'new', 'learning', 'mastered'].map((k) => {
+    const n = k === 'all' ? s.total : s[k];
+    return `<button type="button" class="chip ${k} ${active === k ? 'on' : ''}" data-status="${k}">${STATUS_LABEL[k]} <b>${n}</b></button>`;
+  }).join('');
+}
+
+function renderWordsSummary() {
+  const s = { total: state.words.length, new: 0, learning: 0, mastered: 0 };
+  for (const w of state.words) s[wordStatus(w)]++;
+  $('#wordsSummary').innerHTML = progressChips(s, state.wordsStatus || 'all');
+}
+
 function renderWords() {
+  renderWordsSummary();
   const f = $('#wordsFilter').value.trim().toLowerCase();
+  const st = state.wordsStatus || 'all';
   // Exact headword matches first, then other headword matches, then matches in the definition.
   const rank = (w) => (w.headword.toLowerCase() === f ? 0 : w.headword.toLowerCase().includes(f) ? 1 : 2);
   const list = state.words
+    .filter((w) => st === 'all' || wordStatus(w) === st)
     .filter((w) => !f || w.headword.toLowerCase().includes(f) || w.definition.toLowerCase().includes(f))
     .sort((a, b) => (f ? rank(a) - rank(b) : 0));
   if (!list.length) {
-    $('#wordsList').innerHTML = `<p class="muted">${state.words.length ? 'No matches.' : 'No saved words yet.'}</p>`;
+    $('#wordsList').innerHTML = `<p class="muted">${state.words.length ? 'No words here.' : 'No saved words yet.'}</p>`;
     return;
   }
   $('#wordsList').innerHTML = list.map((w) => `
     <div class="word">
       <div class="word-head">
         <div><span class="hw">${esc(w.headword)}</span> <span class="pos">${esc(w.pos)}</span>
+          <span class="status ${wordStatus(w)}">${STATUS_LABEL[wordStatus(w)]}</span>
           ${(w.labels || []).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}
           ${w.source === 'ai' ? '<span class="tag ai">AI</span>' : ''}</div>
         <div class="word-actions">
+          ${w.mastered_at
+    ? `<button class="ghost small" data-master="${w.id}" data-on="0" title="Put back into regular review">Not mastered</button>`
+    : `<button class="ghost small" data-master="${w.id}" data-on="1" title="Skip regular review; spot check in 6 months">I know this</button>`}
           <button class="ghost small" data-regen="${w.id}" title="Make new practice sentences">New sentences</button>
           <button class="ghost small" data-del="${w.id}">Delete</button>
         </div>
@@ -842,7 +874,9 @@ function renderWords() {
       ${formsHtml(w.forms)}
       <div class="def">${esc(w.definition)}</div>
       ${w.example ? `<div class="ex">${esc(w.example)}</div>` : ''}
-      <div class="stats">Level ${w.level} · ${dueText(w.due_at)} · ✓ ${w.correct_count} ✗ ${w.wrong_count}${w.sentence_count ? '' : ' · preparing sentences…'}</div>
+      <div class="stats">${w.mastered_at
+    ? `Mastered ${w.mastered_by === 'manual' ? '(marked by you)' : 'after a long gap'} · spot check ${dueText(w.due_at).replace('due ', '')}`
+    : `Level ${w.level} · ${dueText(w.due_at)}`} · ✓ ${w.correct_count} ✗ ${w.wrong_count}${w.sentence_count ? '' : ' · preparing sentences…'}</div>
     </div>`).join('');
 }
 
@@ -850,8 +884,16 @@ $('#wordsFilter').addEventListener('input', renderWords);
 $('#wordsList').addEventListener('click', async (e) => {
   const del = e.target.closest('[data-del]');
   const regen = e.target.closest('[data-regen]');
+  const master = e.target.closest('[data-master]');
   try {
-    if (del) {
+    if (master) {
+      master.disabled = true;
+      const on = master.dataset.on === '1';
+      await api(`/api/words/${master.dataset.master}/mastered`, { method: 'POST', body: JSON.stringify({ mastered: on }) });
+      toast(on ? 'Marked as mastered. It will come back for a spot check in 6 months.' : 'Back in regular review.');
+      await loadWords(true);
+      refreshStats();
+    } else if (del) {
       if (!confirm('Delete this meaning?')) return;
       await api(`/api/words/${del.dataset.del}`, { method: 'DELETE' });
       state.words = state.words.filter((w) => String(w.id) !== del.dataset.del);
@@ -908,4 +950,20 @@ $('#wordsFilter').addEventListener('pointerdown', (e) => {
     e.currentTarget.value = '';
     renderWords();
   }
+});
+
+// Status chips in "My words": show all / new / learning / mastered.
+$('#wordsSummary').addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-status]');
+  if (!chip) return;
+  state.wordsStatus = chip.dataset.status;
+  renderWords();
+});
+// Chips on the Review start screen jump to that group in "My words".
+$('#reviewSummary').addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-status]');
+  if (!chip) return;
+  state.wordsStatus = chip.dataset.status;
+  $('#wordsFilter').value = '';
+  switchTab('words');
 });

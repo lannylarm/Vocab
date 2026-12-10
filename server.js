@@ -127,6 +127,11 @@ function shuffle(arr) {
 
 // Review intervals in days by level (level 0 = new / just failed).
 const INTERVALS = [0, 1, 2, 4, 7, 15, 30, 60, 120];
+// Answering correctly at a review scheduled 60+ days after the previous one marks a meaning "mastered".
+// Level 7 is the level whose review comes 60 days later.
+const MASTER_FROM_LEVEL = 7;
+// Mastered meanings are left out of normal practice and only come back for a spot check.
+const SPOT_CHECK_DAYS = 180;
 
 // ---------- Profiles ----------
 app.get('/api/profiles', wrap(async (req, res) => {
@@ -412,11 +417,26 @@ app.get('/api/words', wrap(async (req, res) => {
   const pid = profileId(req);
   const r = await pool.query(
     `SELECT id, headword, entry_type, pos, definition, example, labels, source, level, due_at, ipa_uk, ipa_us, audio_uk, audio_us, ipa_uk_ai, ipa_us_ai, forms,
-            correct_count, wrong_count, jsonb_array_length(variants) AS sentence_count, created_at
+            mastered_at, mastered_by, last_reviewed_at, correct_count, wrong_count, jsonb_array_length(variants) AS sentence_count, created_at
      FROM vocab_senses WHERE profile_id=$1 ORDER BY created_at DESC`,
     [pid]
   );
   res.json(r.rows);
+}));
+
+// "I know this" / undo. Marking skips normal reviews until a spot check in 6 months.
+app.post('/api/words/:id/mastered', wrap(async (req, res) => {
+  const pid = profileId(req);
+  const id = rowId(req);
+  const r = req.body?.mastered
+    ? await pool.query(
+      `UPDATE vocab_senses SET mastered_at=now(), mastered_by='manual', due_at=now() + interval '${SPOT_CHECK_DAYS} days'
+       WHERE id=$1 AND profile_id=$2 RETURNING id`, [id, pid])
+    : await pool.query(
+      `UPDATE vocab_senses SET mastered_at=NULL, mastered_by=NULL, due_at=now()
+       WHERE id=$1 AND profile_id=$2 RETURNING id`, [id, pid]);
+  if (!r.rows[0]) return res.status(404).json({ error: 'Not found' });
+  res.json({ ok: true });
 }));
 
 app.delete('/api/words/:id', wrap(async (req, res) => {
@@ -547,7 +567,11 @@ app.post('/api/words/:id/regenerate', wrap(async (req, res) => {
 app.get('/api/stats', wrap(async (req, res) => {
   const pid = profileId(req);
   const r = await pool.query(
-    `SELECT count(*)::int AS total, count(*) FILTER (WHERE due_at <= now())::int AS due
+    `SELECT count(*)::int AS total,
+            count(*) FILTER (WHERE due_at <= now())::int AS due,
+            count(*) FILTER (WHERE mastered_at IS NOT NULL)::int AS mastered,
+            count(*) FILTER (WHERE mastered_at IS NULL AND last_reviewed_at IS NULL)::int AS new,
+            count(*) FILTER (WHERE mastered_at IS NULL AND last_reviewed_at IS NOT NULL)::int AS learning
      FROM vocab_senses WHERE profile_id=$1`,
     [pid]
   );
@@ -561,7 +585,7 @@ app.get('/api/review', wrap(async (req, res) => {
   const all = req.query.mode === 'all';
   const r = await pool.query(
     all
-      ? 'SELECT * FROM vocab_senses WHERE profile_id=$1 ORDER BY random() LIMIT $2'
+      ? 'SELECT * FROM vocab_senses WHERE profile_id=$1 AND mastered_at IS NULL ORDER BY random() LIMIT $2'
       : 'SELECT * FROM vocab_senses WHERE profile_id=$1 AND due_at <= now() ORDER BY due_at LIMIT $2',
     [pid, limit]
   );
@@ -585,6 +609,7 @@ app.get('/api/review', wrap(async (req, res) => {
       definition: hideWord(row.definition, [row.headword, ...row.variants.map((x) => x.answer)]),
       pos: row.pos,
       level: row.level,
+      spotCheck: !!row.mastered_at,
     });
   }
   res.json({ items });
@@ -615,12 +640,18 @@ app.post('/api/review/:id/answer', wrap(async (req, res) => {
 
   const correct = result !== 'wrong';
   const level = correct ? Math.min(row.level + 1, INTERVALS.length - 1) : 0;
-  const dueSql = correct ? `now() + interval '${INTERVALS[level]} days'` : `now() + interval '10 minutes'`;
+  const wasMastered = !!row.mastered_at;
+  // Mastered: right after a 60-day (or longer) gap, or passing a spot check. A wrong answer undoes it.
+  const mastered = correct && (wasMastered || row.level >= MASTER_FROM_LEVEL);
+  const nextInDays = !correct ? 0 : mastered ? SPOT_CHECK_DAYS : INTERVALS[level];
+  const dueSql = correct ? `now() + interval '${nextInDays} days'` : `now() + interval '10 minutes'`;
   await pool.query(
     `UPDATE vocab_senses SET level=$1, due_at=${dueSql}, next_variant=next_variant+1,
-       correct_count=correct_count+$2, wrong_count=wrong_count+$3, last_reviewed_at=now()
+       correct_count=correct_count+$2, wrong_count=wrong_count+$3, last_reviewed_at=now(),
+       mastered_at = CASE WHEN $5 THEN coalesce(mastered_at, now()) ELSE NULL END,
+       mastered_by = CASE WHEN $5 THEN coalesce(mastered_by, 'auto') ELSE NULL END
      WHERE id=$4`,
-    [level, correct ? 1 : 0, correct ? 0 : 1, row.id]
+    [level, correct ? 1 : 0, correct ? 0 : 1, row.id, mastered]
   );
 
   res.json({
@@ -638,7 +669,10 @@ app.post('/api/review/:id/answer', wrap(async (req, res) => {
     ipa_us_ai: row.ipa_us_ai,
     forms: row.forms,
     entry_type: row.entry_type,
-    nextInDays: correct ? INTERVALS[level] : 0,
+    nextInDays,
+    mastered,
+    justMastered: mastered && !wasMastered,
+    lostMastered: wasMastered && !mastered,
   });
 }));
 
