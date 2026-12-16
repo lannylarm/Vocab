@@ -329,16 +329,32 @@ async function loadLookupPhotos(seq) {
     seen.add(id);
     todo.push([it, k]);
   });
+  // Results are placed in page order, and each photo only once: meanings that share a photo
+  // (e.g. three senses of "zucchini") show it on the first of them; different photos all show.
+  const jobs = todo.map(([it, k]) => ({ it, k, done: false, image: null }));
+  const shownPhotos = new Set();
+  let next = 0; // first job not yet placed
+  const place = () => {
+    while (next < jobs.length && jobs[next].done) {
+      const { k, image } = jobs[next++];
+      if (!image || seq !== lookupSeq) continue;
+      const id = image.credit?.fileUrl || image.key;
+      if (shownPhotos.has(id)) continue;
+      shownPhotos.add(id);
+      const body = document.querySelector(`input[data-key="${k}"]`)?.closest('.sense')?.querySelector('.sense-body');
+      if (body && !body.querySelector('.photo')) body.insertAdjacentHTML('beforeend', photoHtml(image));
+    }
+  };
+  let cursor = 0;
   const worker = async () => {
-    while (todo.length) {
-      const [it, k] = todo.shift();
+    while (cursor < jobs.length) {
+      const job = jobs[cursor++];
       try {
-        const q = new URLSearchParams({ headword: it.headword, pos: it.pos || '', definition: it.definition });
-        const { image } = await api(`/api/image?${q}`);
-        if (seq !== lookupSeq || !image) continue;
-        const body = document.querySelector(`input[data-key="${k}"]`)?.closest('.sense')?.querySelector('.sense-body');
-        if (body && !body.querySelector('.photo')) body.insertAdjacentHTML('beforeend', photoHtml(image));
+        const q = new URLSearchParams({ headword: job.it.headword, pos: job.it.pos || '', definition: job.it.definition });
+        job.image = (await api(`/api/image?${q}`)).image;
       } catch { /* no photo */ }
+      job.done = true;
+      place();
     }
   };
   await Promise.all([worker(), worker()]);

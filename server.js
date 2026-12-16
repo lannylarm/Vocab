@@ -359,7 +359,13 @@ async function findImage({ headword, pos, definition }) {
   if (!imageJobs.has(key)) {
     imageJobs.set(key, (async () => {
       const pick = await aiPhotoTitle({ headword, pos, definition });
-      const photo = pick.photo ? await photoForTitle(pick.title) : null;
+      // Another meaning may already use this Wikipedia article: reuse that photo, no second download.
+      const same = pick.photo
+        ? (await pool.query(`SELECT mime, data, width, height, credit FROM vocab_images WHERE status='ok' AND lower(title)=lower($1) LIMIT 1`, [pick.title])).rows[0]
+        : null;
+      const photo = !pick.photo ? null
+        : same ? { mime: same.mime, data: Buffer.from(same.data, 'base64'), width: same.width, height: same.height, credit: same.credit, title: pick.title }
+        : await photoForTitle(pick.title);
       if (!photo) {
         await pool.query(`INSERT INTO vocab_images (key, status, title) VALUES ($1,'none',$2) ON CONFLICT (key) DO NOTHING`,
           [key, pick.title || null]);
