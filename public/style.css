@@ -181,3 +181,13 @@ details.phrases summary { cursor: pointer; color: var(--accent); font-weight: 60
 /* keep the word buttons on screen on phones */
 .word-head { flex-wrap: wrap; }
 .word-actions { flex-wrap: wrap; }
+
+/* photos */
+.photo { margin: 10px 0 4px; max-width: 280px; }
+.photo img { display: block; width: 100%; height: auto; max-height: 240px; object-fit: cover; border-radius: 10px; background: var(--line); }
+.photo figcaption { margin-top: 4px; font-size: 11px; line-height: 1.35; color: var(--muted); }
+.photo figcaption a { color: inherit; }
+.photo.small { float: right; width: 112px; margin: 2px 0 6px 12px; }
+.photo.small img { max-height: 112px; aspect-ratio: 1; }
+.photo.small figcaption { font-size: 10px; }
+.word::after { content: ""; display: block; clear: both; }

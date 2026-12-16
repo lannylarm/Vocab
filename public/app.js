@@ -301,6 +301,49 @@ async function runLookup(q, { autoplay = true, showLibrary = true } = {}) {
   }
 }
 
+// ---------- Photos ----------
+/** A real photo (Wikimedia Commons) with its required credit line. */
+function photoHtml(img, size = '') {
+  if (!img?.key) return '';
+  const c = img.credit || {};
+  const dims = img.width && img.height ? ` width="${img.width}" height="${img.height}"` : '';
+  const lic = c.license ? (c.licenseUrl ? `<a href="${esc(c.licenseUrl)}" target="_blank" rel="noopener">${esc(c.license)}</a>` : esc(c.license)) : '';
+  const commons = `<a href="${esc(c.fileUrl || 'https://commons.wikimedia.org')}" target="_blank" rel="noopener">Wikimedia Commons</a>`;
+  const credit = `Photo: ${esc(c.artist || 'Unknown')}${lic ? ` · ${lic}` : ''}`;
+  return `<figure class="photo ${size}">
+    <img src="/api/img/${esc(img.key)}" alt=""${dims} loading="lazy" decoding="async" title="${credit.replace(/<[^>]*>/g, '')}">
+    <figcaption>${size === 'small' ? commons : `${credit} · ${commons}`}</figcaption>
+  </figure>`;
+}
+
+/** After a lookup is shown, fetch photos for its noun meanings (at most 6, two at a time). */
+async function loadLookupPhotos(seq) {
+  const query = state.lookup.query;
+  const todo = [];
+  const seen = new Set();
+  state.items.forEach((it, k) => {
+    if (!/\bnoun\b/i.test(it.pos || '')) return;
+    if ((it.headword || '').toLowerCase() !== query.toLowerCase()) return; // not the idioms list
+    const id = `${it.headword.toLowerCase()}|${it.definition}`;
+    if (seen.has(id) || todo.length >= 6) return;
+    seen.add(id);
+    todo.push([it, k]);
+  });
+  const worker = async () => {
+    while (todo.length) {
+      const [it, k] = todo.shift();
+      try {
+        const q = new URLSearchParams({ headword: it.headword, pos: it.pos || '', definition: it.definition });
+        const { image } = await api(`/api/image?${q}`);
+        if (seq !== lookupSeq || !image) continue;
+        const body = document.querySelector(`input[data-key="${k}"]`)?.closest('.sense')?.querySelector('.sense-body');
+        if (body && !body.querySelector('.photo')) body.insertAdjacentHTML('beforeend', photoHtml(image));
+      } catch { /* no photo */ }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+}
+
 function senseHtml(item, key, query) {
   const labels = (item.labels || []).map((l) => `<span class="tag">${esc(l)}</span>`).join('');
   const showHw = item.headword && item.headword.toLowerCase() !== query.toLowerCase();
@@ -387,6 +430,7 @@ function renderLookup({ autoplay = true } = {}) {
   $('#lookupResults').innerHTML = html;
   if (autoplay) autoPlayIn($('#lookupResults'));
   if (total && !isPhrase) fillAiIpa(query);
+  if (total) loadLookupPhotos(lookupSeq);
 }
 
 /** Single words with no dictionary IPA for UK or US: ask the server for an AI transcription (labelled "AI"). */
@@ -618,6 +662,7 @@ $('#answerForm').addEventListener('submit', async (e) => {
       <div><strong>${esc(res.headword)}</strong> <span class="pos">${esc(res.pos)}</span></div>
       ${pronHtml(res.headword, { uk: res.ipa_uk, us: res.ipa_us, ukAudio: res.audio_uk, usAudio: res.audio_us, ukAi: res.ipa_uk_ai, usAi: res.ipa_us_ai }, res.entry_type === 'word')}
       ${formsHtml(res.forms)}
+      ${photoHtml(res.image)}
       <div class="def">${esc(res.definition)}</div>
       ${res.example ? `<div class="ex">${esc(res.example)}</div>` : ''}
       ${next ? `<div class="muted" style="margin-top:6px;font-size:14px">${esc(next)}</div>` : ''}`;
@@ -871,6 +916,7 @@ function renderWords() {
         </div>
       </div>
       ${pronHtml(w.headword, { uk: w.ipa_uk, us: w.ipa_us, ukAudio: w.audio_uk, usAudio: w.audio_us, ukAi: w.ipa_uk_ai, usAi: w.ipa_us_ai }, w.entry_type === 'word')}
+      ${photoHtml(w.image, 'small')}
       ${formsHtml(w.forms)}
       <div class="def">${esc(w.definition)}</div>
       ${w.example ? `<div class="ex">${esc(w.example)}</div>` : ''}
@@ -967,3 +1013,8 @@ $('#reviewSummary').addEventListener('click', (e) => {
   $('#wordsFilter').value = '';
   switchTab('words');
 });
+
+// A photo inside a meaning card should not tick the card's checkbox (its credit links still work).
+$('#lookupResults').addEventListener('click', (e) => {
+  if (e.target.closest('.photo') && !e.target.closest('a')) e.preventDefault();
+}, true);

@@ -58,6 +58,21 @@ ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS forms JSONB;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS forms_checked BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS mastered_at TIMESTAMPTZ;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS mastered_by TEXT;
+ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_key TEXT;
+ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_checked BOOLEAN NOT NULL DEFAULT false;
+
+-- Photos for concrete nouns, one per (word, meaning). status 'none' = looked for, nothing suitable.
+CREATE TABLE IF NOT EXISTS vocab_images (
+  key TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  title TEXT,
+  mime TEXT,
+  data TEXT,
+  width INT,
+  height INT,
+  credit JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS vocab_tts (
   key TEXT PRIMARY KEY,

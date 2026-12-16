@@ -208,3 +208,32 @@ Keep spaces between words, keep hyphens and apostrophes, and never add, remove o
   const s = String(data.syllables || '').trim();
   return s.replace(/·/g, '') === text ? s : null;
 }
+
+const PHOTO_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['photo', 'wikipedia_title'],
+  properties: { photo: { type: 'boolean' }, wikipedia_title: { type: 'string' } },
+};
+
+/**
+ * Should this meaning get a real photo, and which English Wikipedia article shows it?
+ * Returns { photo: boolean, title: string }.
+ */
+export async function aiPhotoTitle({ headword, pos, definition }) {
+  const data = await jsonCall(
+    'photo',
+    PHOTO_SCHEMA,
+    `You help an English vocabulary app for teenagers show one real photo for a word meaning.
+Say photo=true only for concrete, physical things a single photo shows clearly: animals, plants, foods, objects,
+tools, vehicles, clothing, buildings, natural features, materials, body parts.
+Say photo=false for abstract ideas, actions, events, feelings, qualities, people's jobs or roles, specific people,
+and anything where a photo would be misleading or unsuitable for teenagers.
+If photo=true, give the exact title of the English Wikipedia article about THIS meaning (not another meaning of the word),
+e.g. "bat" meaning the animal -> "Bat"; "bat" used in cricket -> "Cricket bat"; "kiwi" the bird -> "Kiwi (bird)".
+Otherwise give an empty title.`,
+    `Word: "${headword}"${pos ? ` (${pos})` : ''}\nMeaning: "${definition}"`
+  );
+  const title = String(data.wikipedia_title || '').trim().slice(0, 120);
+  return { photo: !!data.photo && !!title, title };
+}

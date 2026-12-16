@@ -6,9 +6,10 @@ import { pool, initDb, cached } from './db.js';
 import { mwFetch, parseMw } from './sources/mw.js';
 import { wiktFetch, parseWikt } from './sources/wiktionary.js';
 import { mergePron } from './sources/pron.js';
-import { aiMeanings, aiReviewMaterial, aiIpa, aiSpeech, aiSyllables, TTS_ID, BLANK, MATERIAL_VERSION } from './ai.js';
+import { aiMeanings, aiReviewMaterial, aiIpa, aiSpeech, aiSyllables, aiPhotoTitle, TTS_ID, BLANK, MATERIAL_VERSION } from './ai.js';
 import { cmuIpa, preloadCmu } from './sources/cmu.js';
 import { irregularForms } from './sources/forms.js';
+import { photoForTitle } from './sources/images.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -343,6 +344,64 @@ app.get('/api/syllables', wrap(async (req, res) => {
   }
 }));
 
+// ---------- Photos (concrete nouns) ----------
+const isNoun = (pos) => /\bnoun\b/i.test(pos || '');
+const imageKey = (headword, definition) =>
+  crypto.createHash('sha1').update(`${String(headword).toLowerCase().trim()}|${String(definition).trim()}`).digest('hex');
+const imageJobs = new Map();
+
+/** Look up (once) and cache a photo for this meaning. Returns the vocab_images row or null. */
+async function findImage({ headword, pos, definition }) {
+  const key = imageKey(headword, definition);
+  const have = await pool.query('SELECT key, status, width, height, credit, title FROM vocab_images WHERE key=$1', [key]);
+  if (have.rows[0]) return have.rows[0].status === 'ok' ? have.rows[0] : null;
+  if (!process.env.OPENAI_API_KEY || !isNoun(pos)) return null;
+  if (!imageJobs.has(key)) {
+    imageJobs.set(key, (async () => {
+      const pick = await aiPhotoTitle({ headword, pos, definition });
+      const photo = pick.photo ? await photoForTitle(pick.title) : null;
+      if (!photo) {
+        await pool.query(`INSERT INTO vocab_images (key, status, title) VALUES ($1,'none',$2) ON CONFLICT (key) DO NOTHING`,
+          [key, pick.title || null]);
+        return null;
+      }
+      await pool.query(
+        `INSERT INTO vocab_images (key, status, title, mime, data, width, height, credit)
+         VALUES ($1,'ok',$2,$3,$4,$5,$6,$7) ON CONFLICT (key) DO NOTHING`,
+        [key, photo.title, photo.mime, photo.data.toString('base64'), photo.width, photo.height, JSON.stringify(photo.credit)]
+      );
+      return { key, status: 'ok', width: photo.width, height: photo.height, credit: photo.credit, title: photo.title };
+    })().finally(() => imageJobs.delete(key)));
+  }
+  return imageJobs.get(key);
+}
+
+const imageOut = (r) => (r ? { key: r.key, width: r.width, height: r.height, credit: r.credit } : null);
+
+app.get('/api/image', wrap(async (req, res) => {
+  const headword = cleanQuery(req.query.headword);
+  const definition = String(req.query.definition || '').trim().slice(0, 1000);
+  if (!headword || !definition) return res.status(400).json({ error: 'Missing word' });
+  try {
+    res.json({ image: imageOut(await findImage({ headword, pos: String(req.query.pos || ''), definition })) });
+  } catch (err) {
+    console.error('[image]', headword, err.message);
+    res.json({ image: null }); // network trouble: not cached, tried again next time
+  }
+}));
+
+app.get('/api/img/:key', wrap(async (req, res) => {
+  if (!/^[0-9a-f]{40}$/.test(req.params.key)) return res.status(404).json({ error: 'Not found' });
+  const r = await pool.query(`SELECT mime, data FROM vocab_images WHERE key=$1 AND status='ok'`, [req.params.key]);
+  if (!r.rows[0]) return res.status(404).json({ error: 'Not found' });
+  const buf = Buffer.from(r.rows[0].data, 'base64');
+  res.statusCode = 200;
+  res.setHeader('Content-Type', r.rows[0].mime);
+  res.setHeader('Content-Length', buf.length);
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.end(buf);
+}));
+
 app.post('/api/ai-more', wrap(async (req, res) => {
   const q = cleanQuery(req.body?.q);
   if (!q) return res.status(400).json({ error: 'Missing term' });
@@ -410,15 +469,20 @@ app.post('/api/save', wrap(async (req, res) => {
     regenerate(row).catch((err) => console.error('background sentences failed', row.id, err.message));
     fillIpa(row).catch((err) => console.error('background IPA failed', row.id, err.message));
     fillForms(row).catch((err) => console.error('background forms failed', row.id, err.message));
+    fillImage(row).catch((err) => console.error('background image failed', row.id, err.message));
   }
 }));
 
 app.get('/api/words', wrap(async (req, res) => {
   const pid = profileId(req);
   const r = await pool.query(
-    `SELECT id, headword, entry_type, pos, definition, example, labels, source, level, due_at, ipa_uk, ipa_us, audio_uk, audio_us, ipa_uk_ai, ipa_us_ai, forms,
-            mastered_at, mastered_by, last_reviewed_at, correct_count, wrong_count, jsonb_array_length(variants) AS sentence_count, created_at
-     FROM vocab_senses WHERE profile_id=$1 ORDER BY created_at DESC`,
+    `SELECT s.id, s.headword, s.entry_type, s.pos, s.definition, s.example, s.labels, s.source, s.level, s.due_at,
+            s.ipa_uk, s.ipa_us, s.audio_uk, s.audio_us, s.ipa_uk_ai, s.ipa_us_ai, s.forms,
+            s.mastered_at, s.mastered_by, s.last_reviewed_at, s.correct_count, s.wrong_count,
+            jsonb_array_length(s.variants) AS sentence_count, s.created_at,
+            CASE WHEN i.key IS NOT NULL THEN json_build_object('key', i.key, 'width', i.width, 'height', i.height, 'credit', i.credit) END AS image
+     FROM vocab_senses s LEFT JOIN vocab_images i ON i.key = s.image_key AND i.status = 'ok'
+     WHERE s.profile_id=$1 ORDER BY s.created_at DESC`,
     [pid]
   );
   res.json(r.rows);
@@ -510,6 +574,28 @@ async function backfillForms() {
       await fillForms(row);
     } catch (err) {
       console.error('forms backfill failed', row.id, err.message);
+    }
+  }
+}
+
+/** Saved nouns: attach a photo (found once; meanings without a suitable photo are marked checked). */
+async function fillImage(row) {
+  if (row.image_checked) return;
+  if (!isNoun(row.pos) || !process.env.OPENAI_API_KEY) {
+    await pool.query('UPDATE vocab_senses SET image_checked=true WHERE id=$1', [row.id]);
+    return;
+  }
+  const img = await findImage(row); // throws on network trouble: then left unchecked for a later retry
+  await pool.query('UPDATE vocab_senses SET image_key=$1, image_checked=true WHERE id=$2', [img ? img.key : null, row.id]);
+}
+
+async function backfillImages() {
+  const r = await pool.query(`SELECT * FROM vocab_senses WHERE NOT image_checked ORDER BY created_at LIMIT 300`);
+  for (const row of r.rows) {
+    try {
+      await fillImage(row);
+    } catch (err) {
+      console.error('image backfill failed', row.id, err.message);
     }
   }
 }
@@ -654,8 +740,12 @@ app.post('/api/review/:id/answer', wrap(async (req, res) => {
     [level, correct ? 1 : 0, correct ? 0 : 1, row.id, mastered]
   );
 
+  const img = row.image_key
+    ? (await pool.query(`SELECT key, width, height, credit FROM vocab_images WHERE key=$1 AND status='ok'`, [row.image_key])).rows[0]
+    : null;
   res.json({
     result,
+    image: imageOut(img),
     answer: v.answer,
     headword: row.headword,
     definition: row.definition,
@@ -693,6 +783,7 @@ initDb()
     if (process.env.OPENAI_API_KEY) backfillSentences().catch((err) => console.error('backfill', err.message));
     backfillIpa().catch((err) => console.error('IPA backfill', err.message));
     backfillForms().catch((err) => console.error('forms backfill', err.message));
+    backfillImages().catch((err) => console.error('image backfill', err.message));
   })
   .catch((err) => {
     console.error('Database init failed:', err);
