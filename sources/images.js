@@ -1,4 +1,4 @@
-// Real photos for concrete nouns (animals, objects, food ...), from Wikipedia / Wikimedia Commons.
+// Real photos for concrete nouns and action verbs (animals, objects, swimming ...), from Wikipedia / Wikimedia Commons.
 // 1. AI picks the English Wikipedia article that shows this meaning (or says it is not picturable).
 // 2. The article's lead image is used only if it is a free-licensed photo (JPEG/WebP, not a diagram,
 //    logo or map, which are usually SVG/PNG).
@@ -94,4 +94,36 @@ export async function photoForTitle(title) {
   if (!info || !PHOTO_MIMES.has(info.mime) || !info.thumbUrl) return null;
   const photo = await downloadPhoto(info.thumbUrl);
   return { ...photo, credit: info.credit, title };
+}
+
+/** Commons file name from a credit's file page URL ("…/wiki/File:Foo.jpg" -> "Foo.jpg"). */
+export function fileNameFromUrl(u) {
+  const m = /\/wiki\/File:([^?#]+)/.exec(String(u || ''));
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]).replace(/_/g, ' '); } catch { return m[1].replace(/_/g, ' '); }
+}
+
+const FREE_LICENSE = /\b(cc|creative commons|public domain|pd|cc0|gfdl|attribution)\b/i;
+// Image names that are rarely photos of the subject itself.
+const NOT_A_PHOTO = /\b(map|logo|flag|icon|diagram|chart|graph|coat of arms|seal|symbol|signature|locator|range)\b/i;
+
+/**
+ * Another photo from the same Wikipedia article, skipping the given file names.
+ * Returns { mime, data, width, height, credit, title, fileName } or null when there is none.
+ */
+export async function otherPhotoForTitle(title, skipNames = []) {
+  const norm = (n) => String(n).toLowerCase().replace(/_/g, ' ').trim();
+  const skip = new Set(skipNames.map(norm));
+  const data = await getJson(API, { action: 'query', titles: title, redirects: '1', prop: 'images', imlimit: '60' });
+  const names = (data?.query?.pages?.[0]?.images || [])
+    .map((i) => String(i.title || '').replace(/^File:/, ''))
+    .filter((n) => /\.(jpe?g|webp)$/i.test(n) && !NOT_A_PHOTO.test(n) && !skip.has(norm(n)));
+  for (const name of names.slice(0, 8)) {
+    const info = await imageInfo(name);
+    if (!info || !PHOTO_MIMES.has(info.mime) || !info.thumbUrl) continue;
+    if (!FREE_LICENSE.test(info.credit.license)) continue;
+    const photo = await downloadPhoto(info.thumbUrl);
+    return { ...photo, credit: info.credit, title, fileName: name.replace(/_/g, ' ') };
+  }
+  return null;
 }

@@ -190,4 +190,6 @@ details.phrases summary { cursor: pointer; color: var(--accent); font-weight: 60
 .photo.small { float: right; width: 112px; margin: 2px 0 6px 12px; }
 .photo.small img { max-height: 112px; aspect-ratio: 1; }
 .photo.small figcaption { font-size: 10px; }
+.photo-tools { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+button.tiny { padding: 2px 7px; font-size: 11px; min-height: 0; line-height: 1.4; }
 .word::after { content: ""; display: block; clear: both; }

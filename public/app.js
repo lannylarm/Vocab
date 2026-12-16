@@ -303,8 +303,12 @@ async function runLookup(q, { autoplay = true, showLibrary = true } = {}) {
 
 // ---------- Photos ----------
 /** A real photo (Wikimedia Commons) with its required credit line. */
-function photoHtml(img, size = '') {
+function photoHtml(img, size = '', wordId = null) {
   if (!img?.key) return '';
+  const tools = wordId == null ? '' : `<span class="photo-tools">
+      <button type="button" class="ghost tiny" data-photo-next="${wordId}" title="Show a different photo">Another</button>
+      <button type="button" class="ghost tiny" data-photo-remove="${wordId}" title="Remove this photo">Remove</button>
+    </span>`;
   const c = img.credit || {};
   const dims = img.width && img.height ? ` width="${img.width}" height="${img.height}"` : '';
   const lic = c.license ? (c.licenseUrl ? `<a href="${esc(c.licenseUrl)}" target="_blank" rel="noopener">${esc(c.license)}</a>` : esc(c.license)) : '';
@@ -312,17 +316,19 @@ function photoHtml(img, size = '') {
   const credit = `Photo: ${esc(c.artist || 'Unknown')}${lic ? ` · ${lic}` : ''}`;
   return `<figure class="photo ${size}">
     <img src="/api/img/${esc(img.key)}" alt=""${dims} loading="lazy" decoding="async" title="${credit.replace(/<[^>]*>/g, '')}">
-    <figcaption>${size === 'small' ? commons : `${credit} · ${commons}`}</figcaption>
+    <figcaption>${size === 'small' ? commons : `${credit} · ${commons}`}</figcaption>${tools}
   </figure>`;
 }
 
-/** After a lookup is shown, fetch photos for its noun meanings (at most 6, two at a time). */
+/** After a lookup is shown, fetch photos for its noun and verb meanings (at most 6, two at a time). */
 async function loadLookupPhotos(seq) {
   const query = state.lookup.query;
   const todo = [];
   const seen = new Set();
   state.items.forEach((it, k) => {
-    if (!/\bnoun\b/i.test(it.pos || '')) return;
+    const pos = it.pos || '';
+    const verb = /\bverb\b/i.test(pos) && !/phrasal|auxiliary|modal/i.test(pos) && !/\s/.test((it.headword || '').trim());
+    if (!/\bnoun\b/i.test(pos) && !verb) return;
     if ((it.headword || '').toLowerCase() !== query.toLowerCase()) return; // not the idioms list
     const id = `${it.headword.toLowerCase()}|${it.definition}`;
     if (seen.has(id) || todo.length >= 6) return;
@@ -932,7 +938,7 @@ function renderWords() {
         </div>
       </div>
       ${pronHtml(w.headword, { uk: w.ipa_uk, us: w.ipa_us, ukAudio: w.audio_uk, usAudio: w.audio_us, ukAi: w.ipa_uk_ai, usAi: w.ipa_us_ai }, w.entry_type === 'word')}
-      ${photoHtml(w.image, 'small')}
+      ${photoHtml(w.image, 'small', w.id)}
       ${formsHtml(w.forms)}
       <div class="def">${esc(w.definition)}</div>
       ${w.example ? `<div class="ex">${esc(w.example)}</div>` : ''}
@@ -947,8 +953,20 @@ $('#wordsList').addEventListener('click', async (e) => {
   const del = e.target.closest('[data-del]');
   const regen = e.target.closest('[data-regen]');
   const master = e.target.closest('[data-master]');
+  const photoBtn = e.target.closest('[data-photo-next],[data-photo-remove]');
   try {
-    if (master) {
+    if (photoBtn) {
+      const remove = photoBtn.hasAttribute('data-photo-remove');
+      const id = photoBtn.dataset.photoNext || photoBtn.dataset.photoRemove;
+      if (remove && !confirm('Remove this photo?')) return;
+      photoBtn.closest('.photo-tools').querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      if (!remove) photoBtn.textContent = '…';
+      const r = await api(`/api/words/${id}/photo`, { method: 'POST', body: JSON.stringify({ action: remove ? 'remove' : 'next' }) });
+      const w = state.words.find((x) => String(x.id) === String(id));
+      if (w) w.image = r.image;
+      if (r.noMore) toast('No other suitable photo found. You can remove this one.');
+      renderWords();
+    } else if (master) {
       master.disabled = true;
       const on = master.dataset.on === '1';
       await api(`/api/words/${master.dataset.master}/mastered`, { method: 'POST', body: JSON.stringify({ mastered: on }) });

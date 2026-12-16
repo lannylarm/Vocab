@@ -9,7 +9,7 @@ import { mergePron } from './sources/pron.js';
 import { aiMeanings, aiReviewMaterial, aiIpa, aiSpeech, aiSyllables, aiPhotoTitle, TTS_ID, BLANK, MATERIAL_VERSION } from './ai.js';
 import { cmuIpa, preloadCmu } from './sources/cmu.js';
 import { irregularForms } from './sources/forms.js';
-import { photoForTitle } from './sources/images.js';
+import { photoForTitle, otherPhotoForTitle, fileNameFromUrl } from './sources/images.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -344,8 +344,11 @@ app.get('/api/syllables', wrap(async (req, res) => {
   }
 }));
 
-// ---------- Photos (concrete nouns) ----------
+// ---------- Photos (concrete nouns and visible action verbs) ----------
 const isNoun = (pos) => /\bnoun\b/i.test(pos || '');
+const isVerb = (pos) => /\bverb\b/i.test(pos || '') && !/phrasal|auxiliary|modal/i.test(pos || '');
+/** Parts of speech that may get a photo (the AI still decides per meaning). Verbs: single words only. */
+const photoCandidate = (headword, pos) => isNoun(pos) || (isVerb(pos) && !/\s/.test(String(headword).trim()));
 const imageKey = (headword, definition) =>
   crypto.createHash('sha1').update(`${String(headword).toLowerCase().trim()}|${String(definition).trim()}`).digest('hex');
 const imageJobs = new Map();
@@ -355,7 +358,7 @@ async function findImage({ headword, pos, definition }) {
   const key = imageKey(headword, definition);
   const have = await pool.query('SELECT key, status, width, height, credit, title FROM vocab_images WHERE key=$1', [key]);
   if (have.rows[0]) return have.rows[0].status === 'ok' ? have.rows[0] : null;
-  if (!process.env.OPENAI_API_KEY || !isNoun(pos)) return null;
+  if (!process.env.OPENAI_API_KEY || !photoCandidate(headword, pos)) return null;
   if (!imageJobs.has(key)) {
     imageJobs.set(key, (async () => {
       const pick = await aiPhotoTitle({ headword, pos, definition });
@@ -509,6 +512,43 @@ app.post('/api/words/:id/mastered', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// "Another photo" / "Remove photo" for one saved meaning (this learner only).
+app.post('/api/words/:id/photo', wrap(async (req, res) => {
+  const pid = profileId(req);
+  const row = (await pool.query('SELECT * FROM vocab_senses WHERE id=$1 AND profile_id=$2', [rowId(req), pid])).rows[0];
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (req.body?.action === 'remove') {
+    await pool.query('UPDATE vocab_senses SET image_key=NULL, image_checked=true, image_v=2 WHERE id=$1', [row.id]);
+    return res.json({ image: null });
+  }
+  if (req.body?.action !== 'next') return res.status(400).json({ error: 'Unknown action' });
+  const cur = row.image_key
+    ? (await pool.query(`SELECT title, credit FROM vocab_images WHERE key=$1 AND status='ok'`, [row.image_key])).rows[0]
+    : null;
+  if (!cur?.title) return res.status(400).json({ error: 'No photo to replace' });
+  const skip = [...new Set([...(row.image_skip || []), fileNameFromUrl(cur.credit?.fileUrl)].filter(Boolean))];
+  let photo;
+  try {
+    photo = await otherPhotoForTitle(cur.title, skip);
+  } catch (err) {
+    console.error('[photo next]', row.headword, err.message);
+    return res.status(502).json({ error: 'Could not reach Wikipedia. Try again later.' });
+  }
+  if (!photo) {
+    await pool.query('UPDATE vocab_senses SET image_skip=$1 WHERE id=$2', [JSON.stringify(skip), row.id]);
+    return res.json({ image: imageOut({ key: row.image_key, ...cur, ...(await pool.query('SELECT width, height FROM vocab_images WHERE key=$1', [row.image_key])).rows[0] }), noMore: true });
+  }
+  const key = crypto.createHash('sha1').update(`file|${photo.fileName.toLowerCase()}`).digest('hex');
+  await pool.query(
+    `INSERT INTO vocab_images (key, status, title, mime, data, width, height, credit)
+     VALUES ($1,'ok',$2,$3,$4,$5,$6,$7) ON CONFLICT (key) DO NOTHING`,
+    [key, photo.title, photo.mime, photo.data.toString('base64'), photo.width, photo.height, JSON.stringify(photo.credit)]);
+  skip.push(photo.fileName);
+  await pool.query('UPDATE vocab_senses SET image_key=$1, image_checked=true, image_skip=$2 WHERE id=$3',
+    [key, JSON.stringify(skip), row.id]);
+  res.json({ image: imageOut({ key, width: photo.width, height: photo.height, credit: photo.credit }) });
+}));
+
 app.delete('/api/words/:id', wrap(async (req, res) => {
   const pid = profileId(req);
   await pool.query('DELETE FROM vocab_senses WHERE id=$1 AND profile_id=$2', [rowId(req), pid]);
@@ -584,10 +624,10 @@ async function backfillForms() {
   }
 }
 
-/** Saved nouns: attach a photo (found once; meanings without a suitable photo are marked checked). */
+/** Saved nouns/verbs: attach a photo (found once; meanings without a suitable photo are marked checked). */
 async function fillImage(row) {
   if (row.image_checked) return;
-  if (!isNoun(row.pos) || !process.env.OPENAI_API_KEY) {
+  if (!photoCandidate(row.headword, row.pos) || !process.env.OPENAI_API_KEY) {
     await pool.query('UPDATE vocab_senses SET image_checked=true WHERE id=$1', [row.id]);
     return;
   }
@@ -596,6 +636,11 @@ async function fillImage(row) {
 }
 
 async function backfillImages() {
+  // Photo rules v2 added action verbs: verbs saved earlier (checked under the nouns-only rule) are looked at again.
+  // Photos a learner removed are kept removed.
+  await pool.query(
+    `UPDATE vocab_senses SET image_checked = (image_key IS NOT NULL OR NOT (pos ~* '\\mverb\\M') OR pos ~* 'phrasal'), image_v = 2
+     WHERE image_v < 2`);
   const r = await pool.query(`SELECT * FROM vocab_senses WHERE NOT image_checked ORDER BY created_at LIMIT 300`);
   for (const row of r.rows) {
     try {

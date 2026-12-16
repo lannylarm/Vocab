@@ -60,8 +60,13 @@ ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS mastered_at TIMESTAMPTZ;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS mastered_by TEXT;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_key TEXT;
 ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_checked BOOLEAN NOT NULL DEFAULT false;
+-- Photo rules version (1 = nouns only, 2 = nouns + action verbs); new rows start at the current one.
+ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_v INT NOT NULL DEFAULT 1;
+ALTER TABLE vocab_senses ALTER COLUMN image_v SET DEFAULT 2;
+-- Photo files this learner turned down with "Another photo" (Commons file names).
+ALTER TABLE vocab_senses ADD COLUMN IF NOT EXISTS image_skip JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- Photos for concrete nouns, one per (word, meaning). status 'none' = looked for, nothing suitable.
+-- Photos for concrete nouns and action verbs, one per (word, meaning). status 'none' = looked for, nothing suitable.
 CREATE TABLE IF NOT EXISTS vocab_images (
   key TEXT PRIMARY KEY,
   status TEXT NOT NULL,

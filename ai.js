@@ -225,12 +225,19 @@ export async function aiPhotoTitle({ headword, pos, definition }) {
     'photo',
     PHOTO_SCHEMA,
     `You help an English vocabulary app for teenagers show one real photo for a word meaning.
-Say photo=true only for concrete, physical things a single photo shows clearly: animals, plants, foods, objects,
-tools, vehicles, clothing, buildings, natural features, materials, body parts.
-Say photo=false for abstract ideas, actions, events, feelings, qualities, people's jobs or roles, specific people,
-and anything where a photo would be misleading or unsuitable for teenagers.
-If photo=true, give the exact title of the English Wikipedia article about THIS meaning (not another meaning of the word),
-e.g. "bat" meaning the animal -> "Bat"; "bat" used in cricket -> "Cricket bat"; "kiwi" the bird -> "Kiwi (bird)".
+Say photo=true only when a single real photo shows THIS meaning clearly and unmistakably:
+- nouns: concrete, physical things — animals, plants, foods, objects, tools, vehicles, clothing, buildings,
+  natural features, materials, body parts;
+- verbs: visible physical actions or activities that a photo of someone doing it shows clearly
+  (e.g. swim, juggle, knead, sew, kneel, climb, row a boat, shovel, skate).
+Say photo=false for abstract ideas, mental or social actions (think, decide, achieve, deny, agree), very general
+verbs (get, make, take, go), phrasal verbs and idioms, events, feelings, qualities, people's jobs or roles,
+specific people, and anything where a photo would be misleading or unsuitable for teenagers.
+When unsure, say photo=false: no photo is better than a confusing one.
+If photo=true, give the exact title of the English Wikipedia article about THIS meaning (not another meaning of the word):
+nouns, e.g. "bat" the animal -> "Bat"; "bat" used in cricket -> "Cricket bat"; "kiwi" the bird -> "Kiwi (bird)";
+verbs: the article about the activity, e.g. "juggle" -> "Juggling", "knead" -> "Kneading", "row" (a boat) -> "Rowing",
+"swim" -> "Swimming". Only give an article whose main picture is likely a photo of the action itself.
 Otherwise give an empty title.`,
     `Word: "${headword}"${pos ? ` (${pos})` : ''}\nMeaning: "${definition}"`
   );
